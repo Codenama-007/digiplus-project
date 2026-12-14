@@ -10,7 +10,7 @@ Stack: Python, pandas (streaming with `chunksize`), Streamlit (frontend), plotly
 
 ## 2. Environment
 
-- The virtual environment is already created by the user at `.venv/`. Do not create a new one. Use it or ask the user to activate it.
+- The virtual environment is already created by the user at `venv/`. Do not create a new one. Use `venv\Scripts\python.exe` (or activate with `venv\Scripts\activate`).
 - Dependencies are listed in `requirements.txt`. Do not add packages without updating that file and telling the user.
 - Do not install global packages.
 
@@ -67,7 +67,7 @@ Implement these exactly. Do not change them without the user's approval.
 
 ## 7. Known traps
 
-- **Dictionary error:** BRAVO sends `prb_util` as a ratio from 0 to 1. ALPHA and CHARLIE send percentages from 0 to 100. Multiply BRAVO values by 100 before averaging (vendor comes from `cells.csv`).
+- **Dictionary error:** CHARLIE sends `prb_util` as a ratio from 0 to 1. Multiply CHARLIE by 100. ALPHA and BRAVO are already percentages.
 - **Decommissioned cells:** `cells.csv` has `decommissioned_at` in UTC. Silence after that time is expected. Exclude these intervals from incidents and sleeping-cell detection.
 - **Missing rows:** do not fill gaps with zeros for availability. Missing rows are not down.
 - **Restarts:** a lower counter value is a restart, not negative traffic.
@@ -107,7 +107,7 @@ If the app is Streamlit only, there are no JSON endpoints. If any JSON output is
 
 1. The receipt on line 1. Do not generate or invent a receipt. The user generates it from the task page.
 2. How to run the pipeline and the console.
-3. Any dictionary errors found. The BRAVO PRB ratio is one.
+3. Any dictionary errors found. The CHARLIE PRB ratio is one.
 4. The late-row estimation method.
 5. What was cut because of time.
 6. Rows per second with 1 worker and with 4 workers.

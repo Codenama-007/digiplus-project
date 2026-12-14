@@ -2,7 +2,6 @@
 data/
 *.csv
 outputs/
-about_data.md
 # Python
 __pycache__/
 *.pyc
@@ -10,6 +9,7 @@ __pycache__/
 venv/
 env/
 
+about_data.md
 .opencode/
 
 # Streamlit secrets and local config
