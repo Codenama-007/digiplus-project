@@ -65,6 +65,7 @@ def windows_utc(maint: pd.DataFrame) -> pd.DataFrame:
     """Maintenance windows are IST in the file, UTC everywhere else. Subtract 5h30m."""
     return pd.DataFrame({
         "site_id": maint["site_id"],
+        "activity": maint["activity"],
         "start": pd.to_datetime(maint["start_ist"]) - IST_OFFSET,
         "end": pd.to_datetime(maint["end_ist"]) - IST_OFFSET,
         "ticket": maint["ticket"],

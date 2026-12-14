@@ -3,12 +3,12 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from pipeline import ingest, rules
 
 DATA, OUT = Path("data"), Path("outputs")
-CSV, JSONF = OUT / "csv", OUT / "json"
 T0 = ingest.T0
 HANDOVER_REF = "NOC-3393"
 DAY, HOUR = 288, 12  # intervals per day, per hour
@@ -66,18 +66,28 @@ def sleeping_suspects(df: pd.DataFrame, cells: pd.DataFrame, win: pd.DataFrame):
         if not runs:
             continue
         kept = g[g["hour"].isin({h for r in runs for h in r})]
+        hours = sorted(kept["hour"])
+        # Measure the same silent run at interval granularity: day 2, zero volume (R3), avail_sec 300,
+        # outside maintenance windows. Take the longest contiguous stretch, in intervals x 5 minutes.
+        cand = d[d["cell_id"].eq(cell) & d["day"].eq(1) & d["gb"].eq(0)
+                 & d["avail_sec"].eq(300)]["interval"].to_numpy()
+        breaks = np.flatnonzero(np.diff(cand) != 1) + 1
+        longest = max((len(x) for x in np.split(cand, breaks)), default=0)
         rows.append({
             "cell_id": cell,
             "site_id": kept["site_id"].iloc[0],
             "vendor": kept["vendor"].iloc[0],
             "cluster": kept["cluster"].iloc[0],
-            "silent_hours": ",".join(str(h) for h in sorted(kept["hour"])),
+            "silent_hours": int(len(hours)),
+            "silent_minutes": int(longest * 5),
+            "silent_from_utc": f"{hours[0]:02d}:00",
             "baseline_gb": round(float(kept["baseline"].median()), 3),
             "day2_gb": round(float(kept["gb"].median()), 3),
             "avail_pct": round(float(avail_pct[cell]) * 100, 2),
         })
-    return pd.DataFrame(rows, columns=["cell_id", "site_id", "vendor", "cluster",
-                                       "silent_hours", "baseline_gb", "day2_gb", "avail_pct"])
+    return pd.DataFrame(rows, columns=["cell_id", "site_id", "vendor", "cluster", "silent_hours",
+                                       "silent_minutes", "silent_from_utc", "baseline_gb",
+                                       "day2_gb", "avail_pct"])
 
 
 def solve(change: dict | None = None) -> dict:
@@ -90,8 +100,6 @@ def solve(change: dict | None = None) -> dict:
     A6 and A7 are recomputed, never typed in.
     """
     OUT.mkdir(exist_ok=True)
-    CSV.mkdir(exist_ok=True)
-    JSONF.mkdir(exist_ok=True)
     df = ingest.load()
     cells = pd.read_csv(DATA / "cells.csv")
     win = rules.windows_utc(pd.read_csv(DATA / "maintenance.csv"))
@@ -102,6 +110,7 @@ def solve(change: dict | None = None) -> dict:
     dead["dead_interval"] = ((pd.to_datetime(dead["decommissioned_at"], utc=True)
                               .dt.tz_localize(None) - T0)
                              .dt.total_seconds() // 300).astype(int)
+    dead_at = dict(zip(dead["cell_id"], dead["dead_interval"]))
     df = df.merge(dead[["cell_id", "dead_interval"]], on="cell_id", how="left")
     df = df[df["dead_interval"].isna() | (df["interval"] < df["dead_interval"])].drop(columns="dead_interval")
 
@@ -118,6 +127,10 @@ def solve(change: dict | None = None) -> dict:
     inc["planned"] = rules.is_planned(inc, win_all, T0)
     inc["start_utc"] = T0 + pd.to_timedelta(inc["start"] * 5, unit="m")
     inc["end_utc"] = T0 + pd.to_timedelta((inc["end"] + 1) * 5, unit="m")
+    inc = inc.sort_values(["site_id", "start_utc"]).reset_index(drop=True)
+    inc["incident_id"] = [f"INC-{i:03d}" for i in range(1, len(inc) + 1)]
+    inc["cells"] = inc["cell_id"].str.replace("|", ";", regex=False)
+    inc["status"] = np.where(inc["planned"], "Planned", "Unplanned")
 
     sleepy = sleeping_suspects(df, cells, win)
     answers = {
@@ -131,17 +144,36 @@ def solve(change: dict | None = None) -> dict:
         answers["A6"] = answers["A2"]
         answers["A7"] = answers["A3"]
 
-    inc.to_csv(CSV / "incidents.csv", index=False)
-    win_all.to_csv(CSV / "windows.csv", index=False)
-    sleepy.to_csv(CSV / "sleeping.csv", index=False)
-    # Cell x interval availability for the heatmap: 0 = down, empty = missing or decommissioned.
-    df.pivot(index="cell_id", columns="interval", values="avail_sec").to_csv(CSV / "cells_timeline.csv")
-    with open(JSONF / "answers.json", "w") as f:
+    # Files the console reads, all directly in outputs/.
+    inc[["incident_id", "site_id", "cells", "start_utc", "end_utc",
+         "intervals", "planned", "status"]].to_csv(OUT / "incidents.csv", index=False)
+    (win_all.rename(columns={"start": "start_utc", "end": "end_utc"})
+            .reindex(columns=["ticket", "site_id", "activity", "start_utc", "end_utc"])
+            .to_csv(OUT / "windows.csv", index=False))
+    cells.reindex(columns=["cell_id", "site_id", "cluster", "vendor", "status",
+                           "decommissioned_at"]).to_csv(OUT / "cell_meta.csv", index=False)
+    sleepy.to_csv(OUT / "sleeping_suspects.csv", index=False)
+    write_timeline(df, cells, dead_at)
+    with open(OUT / "answers.json", "w") as f:
         json.dump({**answers, "handover_ref": HANDOVER_REF}, f, indent=2)
     return answers
+
+
+def write_timeline(df: pd.DataFrame, cells: pd.DataFrame, dead_at: dict) -> None:
+    """Cell x interval state, text values: up, down, missing, decommissioned."""
+    tl = df.pivot(index="cell_id", columns="interval", values="avail_sec").reindex(cells["cell_id"])
+    tl.columns = tl.columns.astype(int)
+    values = tl.to_numpy()
+    out = pd.DataFrame(np.select([values > 0, values == 0], ["up", "down"], default="missing"),
+                       index=tl.index, columns=tl.columns)
+    for cell, dead_interval in dead_at.items():  # silence after decommissioned_at is expected
+        out.loc[cell, [i for i in out.columns if i >= dead_interval]] = "decommissioned"
+    out.columns = [f"{(T0 + pd.Timedelta(minutes=5 * i)):%Y-%m-%dT%H:%M:%SZ}" for i in out.columns]
+    out.reset_index().to_csv(OUT / "cells_timeline.csv", index=False)
 
 
 if __name__ == "__main__":
     for k, v in solve().items():
         print(f"{k}: {v}")
-    print(f"wrote {CSV}/*.csv and {JSONF}/answers.json")
+    print(f"wrote {OUT}/answers.json, incidents.csv, windows.csv, cell_meta.csv, "
+          f"cells_timeline.csv, sleeping_suspects.csv")

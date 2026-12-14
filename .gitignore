@@ -9,6 +9,8 @@ __pycache__/
 venv/
 env/
 
+backup/
+
 about_data.md
 .opencode/
 

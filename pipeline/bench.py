@@ -7,7 +7,7 @@ from pathlib import Path
 from pipeline import ingest
 
 OUT = Path("outputs")
-JSONF = OUT / "json"
+
 ROWS = 278_192  # raw rows read from the feed
 
 
@@ -23,9 +23,9 @@ def main() -> None:
         assert len(df) == 272_795, "worker merge must match the single-worker result"
 
     results["note"] = "rows/sec is clean readings per second; raw feed has 278,192 rows"
-    JSONF.mkdir(parents=True, exist_ok=True)
-    (JSONF / "bench.json").write_text(json.dumps(results, indent=2))
-    print(f"wrote {JSONF / 'bench.json'}")
+    
+    (OUT / "bench.json").write_text(json.dumps(results, indent=2))
+    print(f"wrote {OUT / 'bench.json'}")
 
 
 if __name__ == "__main__":
