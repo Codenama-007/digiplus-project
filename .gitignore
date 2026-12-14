@@ -2,7 +2,7 @@
 data/
 *.csv
 outputs/
-
+about_data.md
 # Python
 __pycache__/
 *.pyc
