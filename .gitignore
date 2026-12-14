@@ -1,0 +1,23 @@
+# Data files: never commit (task rule)
+data/
+*.csv
+outputs/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+env/
+
+# Streamlit secrets and local config
+.streamlit/secrets.toml
+
+# Environment
+.env
+
+# OS and editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
