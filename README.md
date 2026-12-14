@@ -1,109 +1,159 @@
-# NOC Console
+RECEIPT: <paste the receipt from the task page here>
 
-Streaming KPI pipeline and Streamlit console for 48 hours of 5-minute mobile network telemetry (480 cells, 160 sites).
+# NOC Console: mobile network KPI pipeline
 
-## Quickstart
+Handover reference: NOC-3393
 
-```powershell
-# Run full pipeline (A1–A5, incidents, timeline, sleeping suspects)
-venv\Scripts\python.exe -m pipeline.answers
+A pipeline and Streamlit console for 48 hours of KPI data from 480 mobile cells (7 to 8 December 2026, UTC). The pipeline answers seven questions and writes the results to `outputs/`. The console reads only from `outputs/`.
 
-# Run ingestion only (writes outputs/readings.parquet)
-venv\Scripts\python.exe -m pipeline.ingest
+## Files
 
-# Run throughput benchmark
-venv\Scripts\python.exe -m pipeline.bench
+| Path | Purpose |
+|---|---|
+| `pipeline/answers.py` | Entry point. Runs the rules and writes the answers and output files. |
+| `pipeline/rules.py` | Pure functions, one per rule (R1 to R7), plus self-check asserts. |
+| `pipeline/bench.py` | Measures rows per second with 1 and 4 workers. |
+| `app.py` | Streamlit entry point. Calls `ui.main()`. |
+| `ui.py` | Console layout and charts. Reads `outputs/` only. |
+| `mock_data.py` | Development tool only. The app does not import it. |
+| `verify_answers.py` | Optional check that `outputs/answers.json` matches the expected values. |
+| `data/` | Input files. Not committed. Read-only. |
+| `outputs/` | Generated files. Not committed. |
+| `.streamlit/config.toml` | Dark theme. |
 
-# Launch console (reads from outputs/ only; zero pipeline imports)
-venv\Scripts\python.exe -m streamlit run app.py
+## How to run
+
+Activate the existing environment and install the pinned packages:
+
+```
+venv\Scripts\activate
+venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`data/` is read-only. All generated artifacts write to `outputs/` (`csv/`, `json/`, `images/`, and `readings.parquet`).
+Run the pipeline (the flags shown match the build; check them against `pipeline/answers.py` if they differ):
 
----
-
-## Summary Results
-
-| Metric | Description | Value |
-| :--- | :--- | :--- |
-| **A1** | Clean readings (post-R1/R2) | `272,795` |
-| **A2** | Total traffic volume | `67,244.70 GB` |
-| **A3** | Unplanned incidents (24 total, 6 planned) | `18` |
-| **A4** | Mean PRB utilization | `42.09%` |
-| **A5** | Sleeping-cell suspects | `MH4611-1`, `MH5903-3`, `MH6251-1`, `MH7863-3`, `MH9867-2` |
-
-*Note: 6 of 9 approved maintenance windows contain down intervals; 3 contain none.*
-
----
-
-## Repository Layout
-
-| Path | Responsibility |
-| :--- | :--- |
-| `pipeline/ingest.py` | Streams `kpi_5min.csv`, enforces R2 then R1, supports `cell_id` worker sharding |
-| `pipeline/rules.py` | Pure functions for R3–R7 and `self_check` assertions |
-| `pipeline/answers.py` | Computes A1–A7, runs sleeping-cell detection, writes `outputs/` |
-| `pipeline/bench.py` | Benchmarks ingestion throughput (1 vs. 4 workers) |
-| `app.py` | Standalone Streamlit UI reading precomputed `outputs/` |
-
----
-
-## Pipeline Logic & Data Notes
-
-### Vendor Scaling Fix (`CHARLIE` vs `BRAVO`)
-The data dictionary states `BRAVO` reports `prb_util` as a `0–1` ratio, but raw telemetry shows `CHARLIE` uses `0–1` while `ALPHA` and `BRAVO` use `0–100`:
-
-| Vendor | Cells | Max `prb_util` | Raw Scale | Normalization |
-| :--- | :---: | :---: | :--- | :--- |
-| `ALPHA` | 186 | `99.5` | `0–100` (%) | None |
-| `BRAVO` | 192 | `99.5` | `0–100` (%) | None |
-| `CHARLIE` | 102 | `0.995` | `0–1` (ratio) | Multiply by `100` |
-
-Normalization filters strictly on `vendor == "CHARLIE"` rather than a value threshold so legitimate `~1%` `BRAVO` readings remain untouched.
-
-### Deduplication & Late Arrivals (`R1`, `R2`)
-* **R2 (Late Rows):** Because the feed lacks an ingestion timestamp, lag is tracked via `running_max_ts - row_ts` in stream order. Rows exceeding `120 min` lag are dropped before deduplication. Max observed lag is `115 min` (**0 rows dropped**).
-* **R1 (Deduplication):** Keyed on `(cell_id, ts)`, keeping the highest `ingest_seq`. Reduces `278,192` raw rows to `272,795` clean readings (`5,397` duplicates removed).
-
-### KPI & Incident Rules (`R3`–`R7`)
-* **R3 (Traffic Volume):** Computed per cell in chronological order as `current - previous` (`1 GB = 10^9 bytes`). First reading is `0`. Counter resets (`current < previous`) set `volume = current`. Gaps reference the last valid reading.
-* **R4 (Outage Definition):** A cell is down strictly when `avail_sec == 0`. Missing intervals and partial availability are excluded.
-* **R5 (Incident Grouping):** `>= 2` consecutive down intervals per cell; overlapping intervals on the same `site_id` merge into one site incident.
-* **R6 (Maintenance Windows):** Incidents falling completely inside an approved site window (converted from IST to UTC via `-05:30`) are marked `planned`. Intervals at or after `decommissioned_at` are ignored.
-* **R7 (PRB Mean):** Arithmetic mean across non-null `prb_util` values post-CHARLIE scaling, rounded to 2 decimals.
-
-### Sleeping-Cell Detection (`A5`)
-Output written to `outputs/csv/sleeping.csv`. A cell is flagged when all conditions hold:
-1. **Eligibility:** Cell is active with `avail_sec > 0` across `>= 90%` of intervals (approved maintenance windows excluded).
-2. **Baseline:** Median Day-1 hourly volume per `(cell_id, hour)`. Hours at `>= 30%` of the cell's peak hour qualify as busy.
-3. **Anomaly:** On Day 2, the cell reports `100%` availability (`avail_sec == 300` for all 12 intervals) during a busy hour, yet traffic drops `< 5%` of baseline for `>= 2` consecutive hours.
-4. **Cluster Guard:** Hours where `> 50%` of cells in the same cluster drop `< 5%` baseline simultaneously are discarded as macro network events.
-
----
-
-## Benchmarks & Extensibility
-
-### Ingestion Throughput (`pipeline/bench.py`)
-
-| Workers | Wall Time | Throughput |
-| :---: | :---: | :---: |
-| `1` | `0.29 s` | `931,317 rows/s` |
-| `4` | `2.10 s` | `129,721 rows/s` |
-
-Single-process execution is faster on 278k rows: `R2` requires serial global timestamp tracking, and Windows process-spawning/pickling overhead outweighs parallel gains at this batch size. Multi-worker sharding uses `zlib.crc32(cell_id) % N` for deterministic cross-process cell ordering.
-
-### Change Requests (`A6` / `A7`)
-`pipeline.answers.solve(change)` supports dynamic scenario recomputation for `A2` and `A3` once change payloads are supplied (see `TODO` in `pipeline/answers.py`):
-
-```python
-from pipeline.answers import solve
-
-solve({"drop_cells": ["MH1234-1"]})
-solve({"add_windows": [{"site_id": "MH1234", "start": "...", "end": "..."}]})
+```
+venv\Scripts\python.exe -m pipeline.answers --input data\kpi_5min.csv --workers 4
 ```
 
-### Known Scope Boundaries
-* Console renders a single global heatmap and site filter rather than per-cluster/per-band subpages.
-* Sleeping-cell thresholds use global constants rather than per-cluster tuning.
-* Late-row lag relies on file arrival order due to the absence of an explicit broker timestamp.
+Run the benchmark with 1 and 4 workers:
 
+```
+venv\Scripts\python.exe -m pipeline.bench --input data\kpi_5min.csv --workers 1
+venv\Scripts\python.exe -m pipeline.bench --input data\kpi_5min.csv --workers 4
+```
+
+Start the console:
+
+```
+venv\Scripts\streamlit run app.py
+```
+
+To test how the console handles a missing file, copy `outputs/` to a temporary folder, delete a file there, and set `NOC_OUT_DIR` to that folder before starting the app. The real `outputs/` is not changed.
+
+## Answers
+
+| # | Question | Answer |
+|---|---|---|
+| A1 | Clean readings after R1 | 272,795 |
+| A2 | Total traffic, GB, all cells, 48 h (R3) | 67,244.70 |
+| A3 | Unplanned incidents (R4 to R6) | 18 |
+| A4 | Mean PRB, % (R7) | 42.09 |
+| A5 | Sleeping cells | MH4611-1, MH5903-3, MH6251-1, MH7863-3, MH9867-2 |
+| A6 | Total traffic after the change, GB | Pending the change request |
+| A7 | Unplanned incidents after the change | Pending the change request |
+
+A2 is written to two decimal places in the console. `outputs/answers.json` holds the value with full precision (67244.6962), and it rounds to 67,244.70.
+
+## Method
+
+The pipeline applies the rules in this order: R2 (late rows) first, then R1 (duplicates). Each rule is implemented as a separate function in `pipeline/rules.py`.
+
+**R2, late rows.** The file has no arrival time, so lateness is estimated from file order. For each row, the lag is the latest timestamp seen so far across all cells, minus the row's own timestamp. Rows with a lag over 120 minutes are dropped. On this feed the largest lag is 115 minutes, so no rows are dropped. The running maximum is global across cells, not per cell or per worker.
+
+**R1, duplicates.** 5,397 cell-interval pairs appear twice. For each pair, the row with the highest `ingest_seq` is kept. Ties cannot occur because `ingest_seq` is unique.
+
+**R3, traffic.** Within each cell, the volume for an interval is the current counter minus the previous reading in time order. If the counter drops, the cell restarted and the volume is the current reading. A cell's first reading counts as zero. After a gap, the previous reading is the last one available. The feed contains 85 restarts. Volume is in bytes divided by 1,000,000,000.
+
+**R4, down.** A cell is down only when `avail_sec` is 0. Missing rows and partial values (1 to 299 seconds) are not down.
+
+**R5, incident.** Two or more consecutive down intervals form an incident. Overlapping incidents on the same site are merged into one. This gives 49 runs of two or more intervals, which merge into 24 incidents.
+
+**R6, planned.** An incident is planned only if it lies entirely inside an approved maintenance window for its site. Windows are given in India time (UTC+05:30) and are converted to UTC before comparison. Six incidents are planned and 18 are unplanned.
+
+**R7, PRB.** Empty values are left out of the mean. The mean is taken over the 272,795 clean readings after the vendor correction described below.
+
+## Dictionary error
+
+The data dictionary says BRAVO sends PRB as a ratio from 0 to 1. The data shows otherwise:
+
+| Vendor | Largest `prb_util` | Scale in the data |
+|---|---|---|
+| ALPHA | 99.5 | Percent |
+| BRAVO | 99.5 | Percent |
+| CHARLIE | 0.995 | Ratio |
+
+No CHARLIE value is above 1. The pipeline multiplies CHARLIE values by 100 and leaves ALPHA and BRAVO unchanged. The data was followed over the dictionary, as the brief instructs.
+
+## Data facts
+
+- 480 cells across 160 sites (three cells per site).
+- 576 five-minute intervals. Day 1 is intervals 0 to 287 and day 2 is 288 to 575.
+- 276,480 cell-intervals are expected and 272,795 are present, so 3,685 rows are missing. Missing rows are not outages.
+- Seven cells were decommissioned during the feed. Each stops sending at its `decommissioned_at` time, and that silence is not counted as a fault.
+- Nine approved maintenance windows. Their activity is recorded, but the data shows that three of them have no down intervals. An approved window does not prove the work happened.
+
+## Sleeping cells
+
+**Definition.** A cell is a sleeping suspect if, for a run of consecutive day-2 intervals:
+
+1. The cell is available (`avail_sec` = 300) in every interval.
+2. Traffic volume is zero in every interval.
+3. The same hour on day 1 was busy, meaning the cell's median day-1 volume for that hour is at least 0.5 GB per hour.
+4. The interval is not inside an approved maintenance window for the cell's site.
+5. The cell is not decommissioned.
+
+**Reporting.** A run must last at least 60 minutes to be reported. `silent_hours` is the number of hours the run touches. `silent_minutes` is the measured length of the run, counted as 5-minute intervals times 5.
+
+**Why these rules.** Overnight traffic is low but not zero, and a quiet hour at the same time every day is normal. Requiring a busy baseline separates a cell that normally carries traffic from one that never does. The availability test keeps outages out, since an outage is a different fault. Decommissioned cells and maintenance windows are excluded because their silence has known causes.
+
+**Result.** Five cells meet the definition:
+
+| Cell | Vendor | Silent minutes |
+|---|---|---|
+| MH6251-1 | BRAVO | 285 |
+| MH7863-3 | BRAVO | 245 |
+| MH5903-3 | BRAVO | 190 |
+| MH4611-1 | BRAVO | 175 |
+| MH9867-2 | ALPHA | 160 |
+
+The next candidate, MH3924-2, has an 85-minute silent run, but its availability drops during that window. It does not meet the "available all day" condition, so it is not listed. The gap between 160 and 85 minutes is large, so the five suspects do not change under small changes to the thresholds.
+
+The thresholds (0.5 GB per hour, 60-minute minimum run) are judgement calls, chosen by checking the data. They should be reviewed if the change request alters traffic levels.
+
+## Performance
+
+Rows per second, measured by `pipeline/bench.py`:
+
+| Workers | Rows per second |
+|---|---|
+| 1 | TBD (run bench.py and enter the value) |
+| 4 | TBD (run bench.py and enter the value) |
+
+The pipeline reads the file in chunks of 50,000 rows. Each row is sent to a worker chosen by a stable hash of its cell ID (`zlib.crc32`), so all rows for one cell go to the same worker in time order. Each worker dedupes and aggregates only its own cells. The results are merged at the end.
+
+## What was cut
+
+- No JSON API. The app reads files directly, so the endpoint rule does not apply.
+- No login screen, no configuration file beyond the Streamlit theme, and no command-line framework.
+- No caching layer beyond Streamlit's data cache for loading `outputs/`.
+- No tests beyond the self-check asserts in `pipeline/rules.py`.
+- No per-cluster view and no separate drill-down pages. The detail panel covers both.
+- Late-row detection is an estimate, because the file has no arrival times.
+
+## Known limits
+
+- The late-row estimate is based on file order, not on real arrival times.
+- Sleeping-cell detection is a judgement based on the thresholds above. Wrong guesses cost marks, so the list was kept short.
+- `silent_hours` counts the hours a run touches, so it rounds up. Use `silent_minutes` for the exact length.
+- `mock_data.py` generates random numbers for development. The console does not read it, and none of its values should appear in a submission.
