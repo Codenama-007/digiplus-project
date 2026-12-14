@@ -10,6 +10,8 @@ __pycache__/
 venv/
 env/
 
+.opencode/
+
 # Streamlit secrets and local config
 .streamlit/secrets.toml
 

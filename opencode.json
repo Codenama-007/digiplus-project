@@ -1,7 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "opencode-caveman",
-    "@dietrichgebert/ponytail"
+    "@dietrichgebert/ponytail@5.4.0"
   ]
 }
