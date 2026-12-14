@@ -21,7 +21,16 @@ def _finish(frame: pd.DataFrame) -> pd.DataFrame:
                  .drop_duplicates(["cell_id", "ts"], keep="last"))
 
 
-def load(workers: int = 1) -> pd.DataFrame:
+def _late(path: str) -> pd.DataFrame:
+    """Late rows skip R2 only: R1 still applies and their higher ingest_seq wins."""
+    frames = []
+    for chunk in pd.read_csv(path, chunksize=CHUNK, usecols=COLS):
+        frames.append(chunk.assign(ts=pd.to_datetime(chunk["ts"], format="%Y-%m-%dT%H:%M:%SZ"),
+                                   lag_min=np.nan))
+    return pd.concat(frames, ignore_index=True)
+
+
+def load(workers: int = 1, late_path: str | None = None) -> pd.DataFrame:
     """Stream kpi_5min.csv, drop late rows (R2), dedupe (R1), return one tidy frame."""
     # shortcut: the reader holds all clean rows in memory (~272k x 9 short columns, tens of MB).
     # R2 needs the global running max in file order, so the reader stays serial. Upgrade to
@@ -57,6 +66,11 @@ def load(workers: int = 1) -> pd.DataFrame:
     else:
         with ProcessPoolExecutor(workers) as pool:
             df = pd.concat(pool.map(_finish, frames), ignore_index=True)
+
+    # A late file skips the R2 test only. The running max above never saw these rows, so R2 for
+    # the main feed is unchanged. R1 re-runs on the merge and the higher ingest_seq wins.
+    if late_path:
+        df = _finish(pd.concat([df, _late(late_path)], ignore_index=True))
 
     meta = pd.read_csv(DATA / "cells.csv").set_index("cell_id")[["site_id", "vendor"]]
     df = df.join(meta, on="cell_id")

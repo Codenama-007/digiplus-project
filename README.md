@@ -60,10 +60,30 @@ To test how the console handles a missing file, copy `outputs/` to a temporary f
 | A3 | Unplanned incidents (R4 to R6) | 18 |
 | A4 | Mean PRB, % (R7) | 42.09 |
 | A5 | Sleeping cells | MH4611-1, MH5903-3, MH6251-1, MH7863-3, MH9867-2 |
-| A6 | Total traffic after the change, GB | Pending the change request |
-| A7 | Unplanned incidents after the change | Pending the change request |
+| A6 | Total traffic after the change, GB | 67,254.42 |
+| A7 | Unplanned incidents after the change | 16 |
 
 A2 is written to two decimal places in the console. `outputs/answers.json` holds the value with full precision (67244.6962), and it rounds to 67,244.70.
+
+## After the change request
+
+> At 1:30 the invigilator gives an unlock code. Something will change. Build so that a change does not mean starting again.
+
+The change has two parts: late rows arrive in `data/kpi_late.csv`, and an incident now needs three consecutive down intervals instead of two. The pipeline applies it with one parameter, `solve(CHANGE)` in `pipeline/answers.py`. The baseline run is `solve(None)` and never reads the late file.
+
+**Interpretation.** Late rows skip R2 only. R1 still applies, and the higher `ingest_seq` of a late row wins where it overlaps a reading. The R2 running maximum is computed over the main feed only, so late rows cannot change which main rows are dropped. R3 is then recomputed once on the merged series in time order, so a gap fill changes the "previous reading" of the next interval. R5 uses 3 as the minimum run length; the site merge and R6 are unchanged.
+
+`data/kpi_late.csv` holds 100 rows for 34 cells, all on day 2. They add 72 gap fills and replace 28 readings, so clean readings rise from 272,795 to 272,867. A1 to A5 stay the answers of the baseline run.
+
+| Question | Before | After |
+|---|---|---|
+| A2 / A6, traffic, GB | 67,244.70 | 67,254.42 |
+| A3 / A7, unplanned incidents | 18 | 16 |
+| Clean readings | 272,795 | 272,867 |
+
+The traffic change is +9.7246 GB, from 31 of the 34 cells in the late file. The three cells of site MH5447 carry the same counter value in the late rows, so their volume does not move. The count falls for two reasons: the 3-interval rule removes short runs (15 unplanned under the new rule with no late rows), and the late rows add one new unplanned incident (16).
+
+**Sensitivity.** If R2 still applied to the late rows, the lag test would drop them: A6 = 67,244.70 and A7 = 15. That is why the bypass is a parameter and not a global relaxation.
 
 ## Method
 

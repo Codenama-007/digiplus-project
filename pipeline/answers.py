@@ -15,6 +15,7 @@ DAY, HOUR = 288, 12  # intervals per day, per hour
 SLEEP_FRACTION = 0.05  # a day-2 hour below 5% of baseline is "near zero"
 BUSY_FRACTION = 0.30  # an hour is busy when its baseline is >= 30% of the cell's best hour
 CLUSTER_GUARD = 0.50  # skip an hour when over half the cluster went quiet at the same time
+CHANGE = {"late_file": "data/kpi_late.csv", "late_bypass_r2": True, "min_down_intervals": 3}
 
 
 def sleeping_suspects(df: pd.DataFrame, cells: pd.DataFrame, win: pd.DataFrame):
@@ -91,19 +92,38 @@ def sleeping_suspects(df: pd.DataFrame, cells: pd.DataFrame, win: pd.DataFrame):
 
 
 def solve(change: dict | None = None) -> dict:
-    """A1 to A5, plus A6 and A7 when a change request is supplied.
+    """A1 to A7. The baseline run always writes; a change run only supplies A6 and A7.
 
-    TODO(change request): wording not provided yet. Supported keys, applied before traffic
-    and incidents are recomputed:
-      {"drop_cells": ["MH1234-1", ...]}                     cell stops reporting
+    Change keys, applied before traffic and incidents are recomputed:
+      {"late_file": path, "late_bypass_r2": True}   late rows skip R2, R1 still applies
+      {"min_down_intervals": 3}                     R5 length, default 2
+      {"drop_cells": ["MH1234-1", ...]}             cell stops reporting
       {"add_windows": [{"ticket", "site_id", "start", "end"}]}   extra approved window (UTC)
-    A6 and A7 are recomputed, never typed in.
+    A6 and A7 are recomputed, never typed in, and never overwrite A1 to A5.
     """
+    answers = _run(None)
+    if change:
+        alt = _run(change)
+        answers = {**answers, "A6": alt["A2"], "A7": alt["A3"]}
+        _write_answers(answers)
+    return answers
+
+
+def _write_answers(answers: dict) -> None:
+    with open(OUT / "answers.json", "w") as f:
+        json.dump({**answers, "handover_ref": HANDOVER_REF}, f, indent=2)
+
+
+def _run(change: dict | None) -> dict:
+    """One full pass of the rules. A change run returns answers only and writes no files."""
     OUT.mkdir(exist_ok=True)
-    df = ingest.load()
+    change = change or {}
+    late = change.get("late_file") if change.get("late_bypass_r2") else None
+    df = ingest.load(late_path=late)
     cells = pd.read_csv(DATA / "cells.csv")
     win = rules.windows_utc(pd.read_csv(DATA / "maintenance.csv"))
-    rules.self_check(df, cells, win)
+    if not change:  # the self-check pins the baseline; the change run moves it on purpose
+        rules.self_check(df, cells, win)
 
     # R6: rows at or after decommissioned_at are expected silence, so they never form an incident.
     dead = cells.loc[cells["decommissioned_at"].notna(), ["cell_id", "decommissioned_at"]].copy()
@@ -117,12 +137,14 @@ def solve(change: dict | None = None) -> dict:
     change = change or {}
     df = df[~df["cell_id"].isin(change.get("drop_cells", []))]
 
-    # R3 per cell, in time order.
+    # R3 per cell, in time order. After a late merge this is the merged series, so a gap fill
+    # changes the "previous reading" of the next interval exactly as it should.
     df = df.sort_values(["cell_id", "interval"]).reset_index(drop=True)
     df["gb"] = rules.traffic_volume(df)
 
     # R4 + R5 + R6.
-    inc = rules.merge_site_incidents(rules.incident_runs(df))
+    inc = rules.merge_site_incidents(
+        rules.incident_runs(df, min_len=change.get("min_down_intervals", 2)))
     win_all = pd.concat([win, pd.DataFrame(change.get("add_windows", []))], ignore_index=True)
     inc["planned"] = rules.is_planned(inc, win_all, T0)
     inc["start_utc"] = T0 + pd.to_timedelta(inc["start"] * 5, unit="m")
@@ -143,6 +165,7 @@ def solve(change: dict | None = None) -> dict:
     if change:  # A6 and A7 are the same questions asked again after the change
         answers["A6"] = answers["A2"]
         answers["A7"] = answers["A3"]
+        return answers  # the change run writes nothing; solve() keeps A1 to A5 from the baseline
 
     # Files the console reads, all directly in outputs/.
     inc[["incident_id", "site_id", "cells", "start_utc", "end_utc",
@@ -154,8 +177,7 @@ def solve(change: dict | None = None) -> dict:
                            "decommissioned_at"]).to_csv(OUT / "cell_meta.csv", index=False)
     sleepy.to_csv(OUT / "sleeping_suspects.csv", index=False)
     write_timeline(df, cells, dead_at)
-    with open(OUT / "answers.json", "w") as f:
-        json.dump({**answers, "handover_ref": HANDOVER_REF}, f, indent=2)
+    _write_answers(answers)
     return answers
 
 
@@ -173,7 +195,7 @@ def write_timeline(df: pd.DataFrame, cells: pd.DataFrame, dead_at: dict) -> None
 
 
 if __name__ == "__main__":
-    for k, v in solve().items():
+    for k, v in solve(CHANGE).items():
         print(f"{k}: {v}")
     print(f"wrote {OUT}/answers.json, incidents.csv, windows.csv, cell_meta.csv, "
           f"cells_timeline.csv, sleeping_suspects.csv")

@@ -102,12 +102,12 @@ def kpi_row(answers, suspects):
         else:
             cols[4].metric("Top suspect cell", answers.get("A5", "none").split(",")[0],
                            help="Available all day, no traffic in a normally busy window.")
-    if "A6" in answers or "A7" in answers:
+    if "A6" in answers and "A7" in answers:
         with st.container(border=True):
             c = st.columns(5)
-            c[0].metric("Traffic after change (GB)", f"{answers.get('A6', 0):,.1f}",
+            c[0].metric("Traffic after change (GB)", f"{answers['A6']:,.2f}",
                         help="A2 recomputed after the change request.")
-            c[1].metric("Unplanned incidents after change", f"{answers.get('A7', 0)}",
+            c[1].metric("Unplanned incidents after change", f"{answers['A7']}",
                         help="A3 recomputed after the change request.")
 
 
